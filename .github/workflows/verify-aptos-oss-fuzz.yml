@@ -1,0 +1,62 @@
+name: Verify Aptos OSS-Fuzz builds
+
+on:
+  push:
+    branches:
+      - codex/verify-aptos-oss-fuzz-20260925
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.sanitizer }} (libFuzzer, x86-64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, coverage]
+    env:
+      APTOS_SHA: c95a3b00997fe8568d6733eb8ab0c613dfe4be09
+      OSS_FUZZ_CI: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          df -h .
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install OSS-Fuzz requirements
+        run: python -m pip install -r infra/ci/requirements.txt
+      - name: Build the exact Aptos Core commit
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          aptos_sha = os.environ['APTOS_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}', aptos_sha), aptos_sha
+          dockerfile = Path('projects/aptos-core/Dockerfile')
+          source = dockerfile.read_text()
+          clone = 'RUN git clone --depth=1 https://github.com/aptos-labs/aptos-core.git'
+          assert source.count(clone) == 1, 'Unexpected OSS-Fuzz Dockerfile'
+          checkout = (
+              'RUN git init aptos-core && git -C aptos-core fetch --depth=1 '
+              f'https://github.com/aptos-labs/aptos-core.git {aptos_sha} && '
+              'git -C aptos-core checkout --detach FETCH_HEAD && '
+              f'git -C aptos-core rev-parse HEAD | grep -Fx {aptos_sha}'
+          )
+          dockerfile.write_text(source.replace(clone, checkout))
+          print(f'Aptos Core commit: {aptos_sha}')
+          PY
+          python infra/helper.py build_fuzzers aptos-core --engine libfuzzer \
+            --sanitizer "$SANITIZER" --architecture x86_64
+          test -x build/out/aptos-core/deserialize_script_module
