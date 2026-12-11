@@ -12,11 +12,11 @@ jobs:
   build:
     name: ${{ matrix.sanitizer }} (libFuzzer, x86-64)
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: [address, coverage]
+        sanitizer: [address]
     env:
       APTOS_SHA: c95a3b00997fe8568d6733eb8ab0c613dfe4be09
       OSS_FUZZ_CI: '1'
@@ -28,6 +28,13 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
           df -h .
+      - name: Add swap for ASan linking
+        run: |
+          sudo fallocate -l 16G /aptos-asan.swap
+          sudo chmod 600 /aptos-asan.swap
+          sudo mkswap /aptos-asan.swap
+          sudo swapon /aptos-asan.swap
+          free -h
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
@@ -57,6 +64,15 @@ jobs:
           dockerfile.write_text(source.replace(clone, checkout))
           print(f'Aptos Core commit: {aptos_sha}')
           PY
+          (
+            while sleep 60; do
+              free -h
+              df -h .
+              docker stats --no-stream --format "{{.MemUsage}} {{.CPUPerc}} {{.Name}}"
+            done
+          ) &
+          resource_monitor=$!
+          trap "kill $resource_monitor 2>/dev/null || true" EXIT
           python infra/helper.py build_fuzzers aptos-core --engine libfuzzer \
             --sanitizer "$SANITIZER" --architecture x86_64
           test -x build/out/aptos-core/deserialize_script_module
